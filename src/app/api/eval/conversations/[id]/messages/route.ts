@@ -32,6 +32,7 @@ import {
   slotToTmsSlot,
   extractRescheduleDateExpression,
   parseRescheduleSlot,
+  isExplicitRescheduleConfirmation,
 } from "@/lib/workflows";
 import { ConversationStorageError } from "@/lib/conversation-store";
 import { SupabaseConfigurationError } from "@/lib/supabase";
@@ -92,6 +93,10 @@ async function processPost(
     ? ((body as Record<string, unknown>).text as string).trim()
     : "";
 
+  const eventId = typeof (body as Record<string, unknown>).event_id === "string"
+    ? ((body as Record<string, unknown>).event_id as string).trim()
+    : undefined;
+
   if (!text) {
     return NextResponse.json({ success: false, error: "text is required" }, { status: 400 });
   }
@@ -106,7 +111,7 @@ async function processPost(
     return NextResponse.json({ success: false, error: "Conversation session is unavailable. Start it again." }, { status: 409 });
   }
 
-  const hash = messageHash(text);
+  const hash = messageHash(text, eventId);
   const claimedMessage = await claimProcessedMessage(id, hash);
   if (!claimedMessage) {
     return NextResponse.json({
@@ -201,18 +206,29 @@ async function processPost(
       }
     } else if (conversation.state === "AWAITING_DATE") {
       const expression = extractRescheduleDateExpression(text);
+      const slot = parseRescheduleSlot(text);
       if (!expression) reply = "Please share a complete delivery date, for example 28/12/2026, or say tomorrow or parso.";
       else {
         const resolved = resolveDeliveryDateIST(expression);
         if (resolved.error || !resolved.date) reply = resolved.error ?? "Please share a valid delivery date.";
         else {
           conversation.structuredOutcome.requestedDate = resolved.date;
-          conversation.state = "AWAITING_SLOT";
-          reply = `Delivery date set to ${resolved.date}. Please choose a delivery slot: morning, afternoon, or evening.`;
+          if (slot) {
+            conversation.structuredOutcome.requestedSlot = slot;
+            conversation.state = "AWAITING_CONFIRMATION";
+            reply = `Please confirm: delivery on ${resolved.date} during ${slot}? Reply yes or no.`;
+          } else {
+            conversation.state = "AWAITING_SLOT";
+            reply = `Delivery date set to ${resolved.date}. Please choose a delivery slot: morning, afternoon, or evening.`;
+          }
         }
       }
     } else {
-      const analysis: AgentResponse = await analyzeCustomerMessage(text);
+      const analysis: AgentResponse = await analyzeCustomerMessage(
+        text,
+        conversation.messages,
+        { state: conversation.state, language: conversation.language, structuredOutcome: conversation.structuredOutcome }
+      );
       if (analysis.language !== "Unknown") conversation.language = analysis.language;
 
       if (analysis.intent === "HUMAN_REQUEST" || analysis.proposed_action === "HUMAN_HANDOFF") {

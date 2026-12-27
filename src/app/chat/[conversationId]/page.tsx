@@ -73,7 +73,7 @@ export default function ChatPage({ params }: { params: Promise<{ conversationId:
       const response = await fetch(`/api/eval/conversations/${conversationId}/messages`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: trimmed }),
+        body: JSON.stringify({ text: trimmed, message_id: crypto.randomUUID() }),
       });
       const body = await response.json() as {
         success: boolean;

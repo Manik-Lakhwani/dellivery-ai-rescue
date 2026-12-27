@@ -12,13 +12,15 @@ export type AgentIntent =
 export type DeliverySlot = "MORNING" | "AFTERNOON" | "EVENING" | null;
 
 export interface AgentResponse {
-  language: "English" | "Hindi" | "Hinglish" | "Tamil" | "Unknown";
+  language: "English" | "Hindi" | "Hinglish" | "Telugu" | "Tamil" | "Unknown";
   intent: AgentIntent;
   requested_date: string | null;
   requested_slot: DeliverySlot;
   corrected_address: string | null;
   pincode: string | null;
   missing_information: string[];
+  confidence: number;
+  ambiguity: string[];
   proposed_action:
     | "ASK_CLARIFICATION"
     | "VALIDATE_DATE"
@@ -46,6 +48,8 @@ const emptyResponse: AgentResponse = {
   corrected_address: null,
   pincode: null,
   missing_information: [],
+  confidence: 0,
+  ambiguity: [],
   proposed_action: "ASK_CLARIFICATION",
 };
 
@@ -74,22 +78,19 @@ function heuristicAnalyze(text: string): AgentResponse {
   } else if (/address|पता|pata|ghar|घर|pincode|pin code/i.test(lowerText)) {
     result.intent = "ADDRESS_UPDATE";
     result.proposed_action = "VALIDATE_ADDRESS";
-  } else if (/tomorrow|kal|कल|day after|parso|delivery|deliver|reschedule|date|slot|morning|afternoon|evening|सुबह|शाम|दोपहर/i.test(lowerText)) {
+  } else if (/tomorrow|kal|कल|repu|రేపు/i.test(lowerText)) {
+    result.intent = "RESCHEDULE";
+    result.proposed_action = "VALIDATE_DATE";
+  } else if (/day after tomorrow|parso|parsu|ellundi|ఎల్లుండి|పరసు/i.test(lowerText)) {
     result.intent = "RESCHEDULE";
     result.proposed_action = "VALIDATE_DATE";
   }
 
-  const tamilPattern = /[஀-ி]/;
-  const devanagariPattern = /[ऀ-ॿ]/;
-  if (tamilPattern.test(text)) result.language = "Tamil";
-  else if (devanagariPattern.test(text)) result.language = /\b(hai|nahi|kal|mera|mera|par|ka|ko|se)\b/i.test(text) ? "Hinglish" : "Hindi";
-  else if (/\b(hai|nahi|kal|parso|mera|bhai|please|kya|aaj|tomorrow)\b/i.test(lowerText)) result.language = "Hinglish";
-  else result.language = "English";
-
-  if (/tomorrow|kal|कल/i.test(lowerText)) result.requested_date = "TOMORROW";
-  if (/morning|सुबह/i.test(lowerText)) result.requested_slot = "MORNING";
-  if (/afternoon|दोपहर/i.test(lowerText)) result.requested_slot = "AFTERNOON";
-  if (/evening|शाम/i.test(lowerText)) result.requested_slot = "EVENING";
+  const ddmmyyyy = lowerText.match(/\b(\d{1,2}[\/.-]\d{1,2}[\/.-]\d{4})\b/);
+  if (ddmmyyyy) result.requested_date = ddmmyyyy[1];
+  if (/morning|सुबह|udayam|ఉదయం/i.test(lowerText)) result.requested_slot = "MORNING";
+  if (/afternoon|दोपहर|madhyahnam|మధ్యాహ్నం/i.test(lowerText)) result.requested_slot = "AFTERNOON";
+  if (/evening|शाम|saayantram|sayamtram|సాయంత్రం/i.test(lowerText)) result.requested_slot = "EVENING";
 
   const pincode = text.match(/\b([1-9]\d{5})\b/)?.[1] ?? null;
   result.pincode = pincode;
@@ -105,7 +106,11 @@ function heuristicAnalyze(text: string): AgentResponse {
   return result;
 }
 
-export async function analyzeCustomerMessage(text: string): Promise<AgentResponse> {
+export async function analyzeCustomerMessage(
+  text: string,
+  history: Array<{ role: "customer" | "agent" | "system"; text: string }> = [],
+  state: Record<string, unknown> = {}
+): Promise<AgentResponse> {
   const safeText = maskPii(text);
 
   if (ABUSIVE_PATTERN.test(safeText)) {
@@ -116,22 +121,26 @@ export async function analyzeCustomerMessage(text: string): Promise<AgentRespons
     };
   }
 
+  const recentHistory = history.slice(-8).map((message) => `${message.role}: ${maskPii(message.text)}`).join("\n");
+  const stateJson = JSON.stringify(state);
+  const prompt = `Analyze the latest masked customer message using the recent conversation history and existing structured state. Do not assume missing information. Preserve previously supplied date, slot, address and PIN unless the customer explicitly replaces or corrects them. Understand English, Hindi, Devanagari, Hinglish, Telugu script, Romanized Telugu and mixed-language messages. Resolve references such as "wahi", "haan" and "same as before" only from context. Return only JSON matching the schema.\nExisting state: ${stateJson}\nRecent history:\n${recentHistory || "none"}\nLatest message: ${safeText}`;
+
   const schema = {
     type: "object",
     properties: {
-      language: { type: "string", enum: ["English", "Hindi", "Hinglish", "Tamil", "Unknown"] },
+      language: { type: "string", enum: ["English", "Hindi", "Hinglish", "Telugu", "Tamil", "Unknown"] },
       intent: { type: "string", enum: ["RESCHEDULE", "ADDRESS_UPDATE", "CUSTOMER_REFUSED", "COD_NOT_READY", "STOP", "HUMAN_REQUEST", "UNKNOWN"] },
       requested_date: { type: ["string", "null"] },
       requested_slot: { type: ["string", "null"], enum: ["MORNING", "AFTERNOON", "EVENING", null] },
       corrected_address: { type: ["string", "null"] },
       pincode: { type: ["string", "null"] },
       missing_information: { type: "array", items: { type: "string" } },
+      confidence: { type: "number", minimum: 0, maximum: 1 },
+      ambiguity: { type: "array", items: { type: "string" } },
       proposed_action: { type: "string", enum: ["ASK_CLARIFICATION", "VALIDATE_DATE", "VALIDATE_ADDRESS", "EXECUTE_REATTEMPT", "EXECUTE_ADDRESS_UPDATE", "EXECUTE_RTO", "EXECUTE_PREPAID_CONVERSION", "EXECUTE_OPTOUT", "HUMAN_HANDOFF"] },
     },
-    required: ["language", "intent", "requested_date", "requested_slot", "corrected_address", "pincode", "missing_information", "proposed_action"],
+    required: ["language", "intent", "requested_date", "requested_slot", "corrected_address", "pincode", "missing_information", "confidence", "ambiguity", "proposed_action"],
   };
-
-  const prompt = `Analyze this masked customer delivery message. Do not assume missing information. Return only JSON matching the schema. Understand English, Hindi, Hinglish and Tamil.\nMessage: ${safeText}`;
 
   try {
     const parsed = await sendGeminiJson<AgentResponse>(prompt, {
@@ -145,6 +154,8 @@ export async function analyzeCustomerMessage(text: string): Promise<AgentRespons
       ...parsed,
       ...(parsed.intent === "UNKNOWN" ? heuristicAnalyze(text) : {}),
       missing_information: Array.isArray(parsed.missing_information) ? parsed.missing_information : [],
+      confidence: typeof parsed.confidence === "number" ? parsed.confidence : 0,
+      ambiguity: Array.isArray(parsed.ambiguity) ? parsed.ambiguity : [],
     };
   } catch {
     return heuristicAnalyze(text);

@@ -4,6 +4,7 @@ import {
   getSupabaseServerClient,
   SupabaseConfigurationError,
 } from "./supabase";
+import { messageHash } from "./message-dedup";
 
 export type ConversationState =
   | "STARTED"
@@ -291,10 +292,6 @@ export function addMessage(conversation: Conversation, role: ConversationMessage
   conversation.messages.push({ role, text, timestamp: new Date().toISOString() });
 }
 
-export function messageHash(text: string): string {
-  return createHash("sha256").update(text.trim()).digest("hex");
-}
-
 export function hasProcessedMessage(conversation: Conversation, hash: string): boolean {
   return conversation.processedMessageHashes.includes(hash);
 }
@@ -396,3 +393,4 @@ export async function findConversationByAwb(awb: string): Promise<Conversation |
 }
 
 void SupabaseConfigurationError;
+export { messageHash } from "./message-dedup";
