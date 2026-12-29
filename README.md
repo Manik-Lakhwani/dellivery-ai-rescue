@@ -8,7 +8,7 @@ The problem addressed is the operational cost of manually contacting customers, 
 
 ## Live deployment
 
-- Live URL: `[ADD FINAL VERCEL DEPLOYMENT URL]`
+- Live URL: `[(https://dellivery-ai-rescue-blue.vercel.app/)]`
 
 ## Technology
 
